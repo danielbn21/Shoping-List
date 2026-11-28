@@ -395,6 +395,11 @@ CREATE TABLE config_checkpoints (
 );
 CREATE INDEX config_checkpoints_created ON config_checkpoints(created_at);
 `,
+  // 1.9.3: a one-time password can expire (NULL = never, as before), and a reset link can be an invitation (it also signs the person in).
+  `
+ALTER TABLE users ADD COLUMN temp_password_expires_at INTEGER;
+ALTER TABLE password_resets ADD COLUMN kind TEXT NOT NULL DEFAULT 'reset';
+`,
 ];
 
 export function openDb(dataDir) {

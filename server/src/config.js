@@ -31,6 +31,7 @@ export const FIELDS = {
   invite_default_days: { type: 'int', min: 1, max: 365, group: 'abuse' },
   invite_max_days: { type: 'int', min: 1, max: 3650, group: 'abuse' },
   invite_max_uses: { type: 'int', min: 1, max: 1000, group: 'abuse' },
+  user_setup_days: { type: 'int', min: 1, max: 30, group: 'abuse' },
   smtp: { type: 'smtp' },
   default_categories: { type: 'categories' },
 };

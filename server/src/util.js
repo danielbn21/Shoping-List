@@ -69,6 +69,7 @@ export const SETTING_DEFAULTS = {
   invite_default_days: 7,
   invite_max_days: 365,
   invite_max_uses: 100,
+  user_setup_days: 7,            // how long a one-time password and its invitation link work (1.9.3)
   smtp: { host: '', port: 587, secure: false, user: '', pass: '', from: '' },
   default_categories: [
     { en: 'Produce', he: 'פירות וירקות' },

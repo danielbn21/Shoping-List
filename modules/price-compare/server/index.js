@@ -3,6 +3,7 @@ import { createHttp } from './portals/http.js';
 import { createPortals } from './portals/clients.js';
 import { createDirectory } from './portals/directory.js';
 import { createPrices } from './prices.js';
+import { createPromos } from './promos.js';
 import { createAutoMatcher } from './automatch.js';
 import { createSuggester } from './suggest.js';
 import { createGuesser } from './guesses.js';
@@ -190,6 +191,35 @@ CREATE TABLE ai_settings (                              -- a person's own AI key
   updated_at INTEGER NOT NULL
 );
 `,
+  // 6 (1.6.0): in-store deals, read from the chains' PromoFull files. A branch's deals are replaced by each file, so a deal that is gone from
+  // the file is gone here, and a deal past its end date is never shown (see promos.js). Read on the same schedule as the prices.
+  `
+CREATE TABLE branch_promos (
+  chain TEXT NOT NULL,
+  store_id TEXT NOT NULL,
+  promo_id TEXT NOT NULL,
+  code TEXT NOT NULL,                 -- the ItemCode the deal applies to
+  description TEXT NOT NULL DEFAULT '',
+  start_at INTEGER,                   -- ms; null = no start given
+  end_at INTEGER,                     -- ms; null = no end given
+  min_qty REAL NOT NULL DEFAULT 0,
+  max_qty REAL NOT NULL DEFAULT 0,
+  deal_price REAL NOT NULL DEFAULT 0, -- the price for min_qty units (0 = the file gives none: shown as information only)
+  discount_rate REAL NOT NULL DEFAULT 0,
+  min_purchase REAL NOT NULL DEFAULT 0,
+  club INTEGER NOT NULL DEFAULT 0,    -- members only
+  coupon INTEGER NOT NULL DEFAULT 0,
+  gift INTEGER NOT NULL DEFAULT 0,    -- this item is the free gift, not the item that earns the deal
+  PRIMARY KEY (chain, store_id, promo_id, code)
+);
+CREATE INDEX idx_branch_promos_code ON branch_promos(chain, store_id, code);
+ALTER TABLE branch_price_state ADD COLUMN promo_file TEXT;
+ALTER TABLE branch_price_state ADD COLUMN promo_stamp TEXT;
+ALTER TABLE branch_price_state ADD COLUMN promo_checked_at INTEGER;
+ALTER TABLE branch_price_state ADD COLUMN promo_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE branch_price_state ADD COLUMN promo_error TEXT;
+ALTER TABLE branch_price_state ADD COLUMN promo_error_at INTEGER;
+`,
 ];
 
 export default function register(ctx) {
@@ -206,14 +236,15 @@ export default function register(ctx) {
     cacheDays: () => ctx.settings.get('branch_cache_days', 7),
   });
   const chains = makeChains(db);
-  const prices = createPrices({ db, portals, chains, delayMs: o.priceDelayMs ?? o.delayMs ?? 400, refreshHours: () => ctx.settings.get('price_refresh_hours', 24), log: ctx.log });
+  const promos = createPromos({ db });
+  const prices = createPrices({ db, portals, chains, promos, delayMs: o.priceDelayMs ?? o.delayMs ?? 400, refreshHours: () => ctx.settings.get('price_refresh_hours', 24), log: ctx.log });
 
-  o.expose?.({ dir, chains, portals, prices }); // tests only
+  o.expose?.({ dir, chains, portals, prices, promos }); // tests only
   const auto = createAutoMatcher({ db, prices, chains });
   const suggester = createSuggester({ db, prices });
   const guesser = createGuesser({ db, prices, suggester, auto });
   const ai = createAi({ db, secrets: ctx.secrets, options: ctx.options });
-  compareRoutes(ctx, { chains, dir, prices, auto, suggester, guesser, ai, oldAfterDays: () => ctx.settings.get('old_after_days', 60) });
+  compareRoutes(ctx, { chains, dir, prices, promos, auto, suggester, guesser, ai, oldAfterDays: () => ctx.settings.get('old_after_days', 60) });
   // 'item-catalog': Add items offers the products of the chosen branches while you type (see catalog.js)
   // A person's own AI key for translating English item names (optional). The key is stored encrypted and never returned.
   ctx.routes.get('/ai/settings', async (req) => ({ settings: ai.settings(req.user.id), providers: ai.providers }));

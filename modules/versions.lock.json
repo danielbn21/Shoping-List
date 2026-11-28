@@ -4,12 +4,12 @@
     "sha256": "7bc8f1423a0c88ec60b54e92bddc4371d1086f094e6dcc1e25c2f445d008878b"
   },
   "lang-he": {
-    "version": "1.3.7",
-    "sha256": "c4aeb543fbf7a68fd6462f896ddf7b0c050f07b91537c96e5068c28b9737dc65"
+    "version": "1.3.9",
+    "sha256": "c984f393fda2a1f8843cca0a660ca02c9ec7883c1babadc7f742993096348ac1"
   },
   "price-compare": {
-    "version": "1.5.2",
-    "sha256": "8600434ea587fa64f02cf63e853456d3c9c4d3bf1e2d091f627b2266b306548d"
+    "version": "1.6.0",
+    "sha256": "de2e3a9070b54d8686d2d7558eef51880a4c29d95212cc0478218b2e9ab120ed"
   },
   "receipt-ocr": {
     "version": "1.0.1",

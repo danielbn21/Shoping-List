@@ -108,6 +108,7 @@ with sync_playwright() as p:
     p2 = ctx.new_page(); p2.set_default_timeout(8000); p2.goto(BASE); p2.wait_for_selector(".tabs")
     check("'Where I left off' (the default): the app opens the last list on the tab used last", p2.evaluate("location.hash") == f"#/list/{lid}/tab/manage" and p2.get_by_role("button", name="Manage list", exact=True).get_attribute("aria-pressed") == "true", p2.evaluate("location.hash"))
     p2.get_by_role("button", name="All lists", exact=True).click()
+    p2.wait_for_selector(".list-card")
     check("the arrow from a list opened at start goes to Home (and Home stays)", p2.locator(".list-card").count() == 2)
     p2.close()
     api("put", "/me/prefs", {"openMode": "shop"})

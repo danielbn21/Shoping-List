@@ -1,10 +1,10 @@
 import {
   hashPassword, generateOneTimePassword, audit, createHousehold, createUser,
-  validUsername, validEmail, cleanName, allSettings, getSetting, setSetting,
+  validUsername, validEmail, cleanName, allSettings, getSetting, setSetting, newToken, hashToken,
 } from '../util.js';
 import { revokeSessions } from '../auth.js';
 import { FIELDS, fieldMeta, normalizeValue } from '../config.js';
-import { sendMail } from '../mail.js';
+import { sendMail, isSmtpConfigured, inviteMail } from '../mail.js';
 
 const bad = (reply, error, code = 400) => reply.code(code).send({ error });
 
@@ -66,6 +66,32 @@ export default async function adminRoutes(app) {
   });
 
   // Create a user. If no password is supplied, a one-time password is generated and returned once.
+  // 1.9.3: a one-time password ends after user_setup_days (0 = never, as before 1.9.3). With mail set up it can be emailed together with a link
+  // that lets the person choose their own password (works once, same days).
+  const DAY = 86400000;
+  const base = (req) => (getSetting(db, 'app_url') || `${req.protocol}://${req.headers.host}`).replace(/\/$/, '');
+  const stampOtp = (userId) => {
+    const expiresAt = Date.now() + getSetting(db, 'user_setup_days') * DAY;
+    db.prepare('UPDATE users SET temp_password_expires_at = ? WHERE id = ?').run(expiresAt, userId);
+    return expiresAt;
+  };
+  async function emailInvite(req, user, otp, expiresAt) {
+    if (!user.email) return { ok: false, error: 'no_email' };
+    if (!isSmtpConfigured(db)) return { ok: false, error: 'smtp_not_configured' };
+    const token = newToken();
+    db.prepare("UPDATE password_resets SET used = 1 WHERE user_id = ? AND kind = 'invite'").run(user.id);
+    db.prepare("INSERT INTO password_resets(user_id, token_hash, expires_at, kind) VALUES (?,?,?,'invite')").run(user.id, hashToken(token), expiresAt);
+    try {
+      await sendMail(db, { to: user.email, ...inviteMail({ base: base(req), name: user.name, inviter: req.user.name, username: user.username, otp, token, expiresAt }) });
+      audit(db, req.user.id, 'admin.invite_sent', user.username);
+      return { ok: true, to: user.email };
+    } catch (e) {
+      req.log.error({ err: e.message }, 'invitation email failed');
+      return { ok: false, error: 'smtp_failed', detail: String(e.message).slice(0, 120) };
+    }
+  }
+  const extra = (req) => ({ appUrlSet: !!getSetting(db, 'app_url'), link: base(req) });
+
   app.post('/api/admin/users', pre, async (req, reply) => {
     const b = req.body || {};
     const name = cleanName(b.name);
@@ -90,7 +116,10 @@ export default async function adminRoutes(app) {
       audit(db, req.user.id, 'admin.user_created', b.username);
       return uid;
     })();
-    return { id, oneTimePassword: generated ? password : undefined };
+    const expiresAt = stampOtp(id);
+    const user = db.prepare('SELECT * FROM users WHERE id = ?').get(id);
+    const email = b.sendInvite ? await emailInvite(req, user, password, expiresAt) : undefined;
+    return { id, oneTimePassword: generated ? password : undefined, expiresAt, email, ...extra(req) };
   });
 
   app.patch('/api/admin/users/:id', pre, async (req, reply) => {
@@ -119,8 +148,10 @@ export default async function adminRoutes(app) {
     const otp = generateOneTimePassword();
     db.prepare('UPDATE users SET password_hash = ?, must_change_password = 1 WHERE id = ?').run(await hashPassword(otp), id);
     revokeSessions(db, id);
+    const expiresAt = stampOtp(id);
     audit(db, req.user.id, 'admin.password_reset', target.username);
-    return { oneTimePassword: otp };
+    const email = (req.body || {}).sendInvite ? await emailInvite(req, target, otp, expiresAt) : undefined;
+    return { oneTimePassword: otp, expiresAt, email, ...extra(req) };
   });
 
   app.delete('/api/admin/users/:id', pre, async (req, reply) => {

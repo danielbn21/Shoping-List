@@ -1,8 +1,8 @@
 {
   "id": "price-compare",
   "name": "Price comparison",
-  "version": "1.5.2",
-  "description": "Compares the open items of a list across supermarket branches using the daily price files of twelve Israeli chains (read lazily, merged so a price stays until a newer one arrives), with receipt prices as a labelled fallback. You match a product once; the match is used at every branch of the chain, and clear matches are carried to the other chains automatically. It also suggests the products of your chosen branches while you add items.",
+  "version": "1.6.0",
+  "description": "Compares the open items of a list across supermarket branches using the daily price and in-store deal files of twelve Israeli chains (read lazily, merged so a price stays until a newer one arrives; deals are replaced by each file and never shown past their end date), with receipt prices as a labelled fallback. You match a product once; the match is used at every branch of the chain, and clear matches are carried to the other chains automatically. It also suggests the products of your chosen branches while you add items.",
   "author": "Shopping list",
   "requires": {
     "core": ">=1.9.0 <2.0.0"
@@ -20,6 +20,7 @@
   ],
   "server": "server/index.js",
   "web": "web.js",
+  "css": "web.css",
   "i18n": "i18n.json",
   "config": {
     "branch_cache_days": {

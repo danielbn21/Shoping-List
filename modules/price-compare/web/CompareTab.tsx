@@ -3,7 +3,7 @@ import { api, t, errText, getLang, formatMoney, timeAgo } from './sdk';
 import CompareSettings from './CompareSettings';
 import MatchPanel, { Parts, formatPack, unitPriceText } from './MatchPanel';
 import type { Detail } from '../../../web/src/types';
-import type { CompareData, CompareResult, Line, Missing } from './types';
+import type { CompareData, CompareResult, Deal, Line, Missing } from './types';
 
 const CUR = 'ILS';
 export const chainLabel = (r: { nameEn: string; nameHe: string; branchName?: string | null }) =>
@@ -98,6 +98,32 @@ export default function CompareTab({ data, reload }: { data: Detail; reload: () 
     } catch (e) { setError(errText(e)); }
   };
   const panel = (k: string, chain: string) => matching?.key === k && <MatchPanel listId={data.list.id} chain={chain} item={matching.item} canEdit={c.canEdit} onDone={done} chainName={chainName} />;
+
+  // In-store deals: "2 for ₪50" or "Deal price ₪7.90", with the end date when the file gives one (a date far in the future means none).
+  const dealText = (d: Deal) => d.per > 1 ? t('compareDealBundle', { n: d.per, p: formatMoney(d.dealPrice, CUR) }) : t('compareDealPrice', { p: formatMoney(d.dealPrice, CUR) });
+  const until = (endAt: number | null | undefined) => endAt && endAt < Date.UTC(2090, 0, 1) ? t('compareDealUntil', { date: dayOf(endAt) }) : '';
+  const dealLine = (l: Line) => {
+    if (l.deal || l.clubDeal) {
+      const ends = until((l.deal ?? l.clubDeal)!.endAt);
+      return (
+        <span className="cmp-meta">
+          {l.deal && <span className="cmp-deal">{dealText(l.deal)}</span>}{l.deal && l.clubDeal ? ' ' : ''}
+          {l.clubDeal && <span className="cmp-deal club">{t('compareDealClub')}: {dealText(l.clubDeal)}</span>}
+          {ends && ` ${ends}`}
+        </span>
+      );
+    }
+    // A deal the file describes but the app cannot price with certainty (a coupon, a minimum basket, a percentage): shown, never counted.
+    if (l.dealNote?.description) return <span className="cmp-meta"><bdi>{t('compareDealInfo', { text: l.dealNote.description })}</bdi>{until(l.dealNote.endAt) && ` · ${until(l.dealNote.endAt)}`}</span>;
+    return null;
+  };
+  // Unit price (when sizes differ or it is weighed) and how the product was found, on one line.
+  const metaText = (l: Line) => {
+    const parts: string[] = [];
+    if ((l.sizeDiffers || l.amountKg !== null) && l.product) { const u = unitPriceText(l.product); if (u) parts.push(l.sizeDiffers ? `${u} · ${t('compareSizeNote')}` : u); }
+    const n = lineNote(l); if (n) parts.push(n);
+    return parts.join(' · ');
+  };
 
   const lineNote = (l: Line) => {
     const parts: string[] = [];
@@ -196,41 +222,52 @@ export default function CompareTab({ data, reload }: { data: Detail; reload: () 
               <span className="grow">
                 <strong dir="auto">{chainLabel(r)}</strong>
                 {reading
-                  ? <span className="muted" style={{ display: 'block' }}><Spinner />{t('compareReadingBranch')}</span>
+                  ? <span className="cmp-meta"><Spinner />{t('compareReadingBranch')}</span>
                   : r.hasData || r.receiptCount > 0 || r.priced > 0
                     ? (
-                      <span className={incomplete ? 'error' : 'muted'} style={{ display: 'block', ...(incomplete ? { fontWeight: 800 } : {}) }}>
+                      <span className={incomplete ? 'error' : 'cmp-meta'} style={{ display: 'block', ...(incomplete ? { fontWeight: 800 } : {}) }}>
                         {incomplete && '⚠ '}{t('compareCoverage', { priced: r.priced, of: r.of })}
                         {r.receiptCount > 0 && ` · ${t('compareFromReceipts', { n: r.receiptCount })}`}
+                        {r.asOf ? ` · ${t('compareAsOf', { date: dayOf(r.asOf) })}` : ''}
                       </span>
                     )
                     : <span className="error" style={{ display: 'block', fontWeight: 800 }}>⚠ {t('compareNoData')}</span>}
-                {r.asOf && <span className="muted" style={{ display: 'block' }}>{t('compareAsOf', { date: dayOf(r.asOf) })}</span>}
                 {r.error && !r.hasData && <span className="error" style={{ display: 'block' }}>{t('compareReadError', { e: KNOWN_ERRORS.includes(r.error) ? t(`compareErr_${r.error}`) : r.error })}</span>}
-                {diff !== null && diff > 0.004 && <span className="muted" style={{ display: 'block' }}>{t('compareMore', { v: formatMoney(diff, CUR), name: chainLabel(best) })}</span>}
-                {r.oldCount > 0 && <span className="muted" style={{ display: 'block' }}>⚠ {t('compareOldCount', { n: r.oldCount })}</span>}
+                {diff !== null && diff > 0.004 && <span className="cmp-meta">{t('compareMore', { v: formatMoney(diff, CUR), name: chainLabel(best) })}</span>}
+                {r.dealCount > 0 && <span className="cmp-meta">{t('compareDealsIncluded', { n: r.dealCount, v: formatMoney(r.saved, CUR) })}</span>}
               </span>
-              <span className="trip-total">{r.total === null ? '—' : formatMoney(r.total, CUR)}</span>
+              <span className="cmp-totalcol">
+                <span className="trip-total">{r.total === null ? '—' : formatMoney(r.total, CUR)}</span>
+                {r.clubTotal !== null && <span className="cmp-sub">{t('compareWithClub', { v: formatMoney(r.clubTotal, CUR) })}</span>}
+              </span>
             </button>
             {isOpen && (
               <div className="trip-body stack-sm">
                 {r.needsMatch.length > 0 && r.branchId && <p className="error" style={{ margin: 0 }}>{t('compareBranchNeeds', { n: r.needsMatch.length })}</p>}
+                {r.oldCount > 0 && <p className="muted" style={{ margin: 0 }}>⚠ {t('compareOldCount', { n: r.oldCount })}</p>}
                 {r.lines.length > 0 && (
                   <ul className="plain stack-sm">
                     {r.lines.map((l) => {
                       const lk = `${k}:${l.itemId}`;
                       return (
                         <li key={l.itemId}>
-                          <div className="row between" style={{ alignItems: 'flex-start' }}>
+                          <div className="cmp-line">
                             <span className="grow">
                               <span dir="auto">{l.name}{l.quantity !== 1 ? ` × ${l.quantity}` : ''}</span>
-                              {l.product && <span className="muted" style={{ display: 'block' }}><Parts parts={[l.product.name, formatPack(l.product.pack), l.amountKg !== null ? `${l.amountKg} kg` : '']} /></span>}
-                              {(l.sizeDiffers || l.amountKg !== null) && l.product && unitPriceText(l.product) && <span className="muted" style={{ display: 'block' }}>{unitPriceText(l.product)}{l.sizeDiffers ? ` · ${t('compareSizeNote')}` : ''}</span>}
-                              {lineNote(l) && <span className="muted" style={{ display: 'block' }}>{lineNote(l)}</span>}
+                              {l.product && <span className="cmp-meta"><Parts parts={[l.product.name, formatPack(l.product.pack), l.amountKg !== null ? `${l.amountKg} kg` : '']} /></span>}
+                              {dealLine(l)}
+                              {(metaText(l) || (c.canEdit && r.branchId && l.via !== 'receipt')) && (
+                                <span className="cmp-meta">
+                                  {metaText(l)}
+                                  {c.canEdit && r.branchId && l.via !== 'receipt' && <button className="btn link small cmp-change" onClick={() => openMatch(lk, r.chain, { itemId: l.itemId, name: l.name, quantity: l.quantity })}>{t('compareChange')}</button>}
+                                </span>
+                              )}
                             </span>
-                            <span>{formatMoney(l.lineTotal, CUR)}</span>
+                            <span className="cmp-price">
+                              {formatMoney(l.lineTotal, CUR)}
+                              {l.deal && l.shelfTotal !== undefined && <s aria-label={`${t('compareShelfPrice')} ${formatMoney(l.shelfTotal, CUR)}`}>{formatMoney(l.shelfTotal, CUR)}</s>}
+                            </span>
                           </div>
-                          {c.canEdit && r.branchId && l.via !== 'receipt' && <button className="btn link small" onClick={() => openMatch(lk, r.chain, { itemId: l.itemId, name: l.name, quantity: l.quantity })}>{t('compareChange')}</button>}
                           {panel(lk, r.chain)}
                         </li>
                       );

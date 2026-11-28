@@ -13,6 +13,7 @@ const gz = (s) => zlib.gzipSync(Buffer.from('\ufeff' + s, 'utf8'));
 const stores = (chainId, chainName, rows) => `<Root><ChainID>${chainId}</ChainID><ChainName>${chainName}</ChainName><LastUpdateDate>2026-11-05</LastUpdateDate><LastUpdateTime>05:55:00</LastUpdateTime><SubChains><SubChain><SubChainID>001</SubChainID><SubChainName>${chainName}</SubChainName><Stores>${rows.map(([id, name, addr, city, zip = '1234567']) =>
   `<Store><StoreID>${id}</StoreID><BikoretNo>1</BikoretNo><StoreType>1</StoreType><StoreName>${name}</StoreName><Address>${addr}</Address><City>${city}</City><ZIPCode>${zip}</ZIPCode></Store>`).join('')}</Stores></SubChain></SubChains></Root>`;
 
+const promoOf = (user) => ({ RamiLevi: promoFiles('rami_levy'), Stop_Market: promoFiles('stop_market') }[user] || []);
 const FILES = {
   shufersal: {
     stores: ['Stores7290027600007-000-20261105-070000.gz', gz(stores('7290027600007', 'שופרסל', [
@@ -45,6 +46,14 @@ const FILES = {
 };
 const CITIES = [{ 'סמל_ישוב': 8600, 'שם_ישוב': 'רמת גן   ' }, { 'סמל_ישוב': 6100, 'שם_ישוב': 'בני ברק' }, { 'סמל_ישוב': 6400, 'שם_ישוב': 'הרצליה' }, { 'סמל_ישוב': 6600, 'שם_ישוב': 'חולון' },
   { 'סמל_ישוב': 4000, 'שם_ישוב': 'חיפה' }, { 'סמל_ישוב': 7400, 'שם_ישוב': 'נתניה' }, { 'סמל_ישוב': 9700, 'שם_ישוב': 'הוד השרון' }, { 'סמל_ישוב': 8300, 'שם_ישוב': 'ראשון לציון' }];
+
+// Tests: the PromoFull file a branch serves (none unless a test sets one). Returns a function that removes it again.
+const PROMO = { shufersal: {}, carrefour: {}, rami_levy: {}, stop_market: {} };
+const promoFiles = (chain) => Object.values(PROMO[chain]);
+export function setPromo(chain, storeId, name, bytes) {
+  PROMO[chain][storeId] = [name, bytes];
+  return () => { delete PROMO[chain][storeId]; };
+}
 
 // Tests: replace the PriceFull file a branch serves (chain is shufersal, carrefour, rami_levy or stop_market). Returns a function that restores it.
 export function replaceFull(chain, storeId, name, bytes) {
@@ -80,6 +89,7 @@ export async function startFakePortals({ port = 0 } = {}) {
           const cat = u.searchParams.get('catID'), id = Number(u.searchParams.get('storeId') || 0);
           const link = (n) => `<a href="${origin}/shufersal/files/${n}?sv=1&amp;sig=abc">${n}</a>`;
           if (cat === '5') return send(res, 200, `<html>${link(FILES.shufersal.stores[0])}</html>`);
+          if (cat === '4') { const f = PROMO.shufersal[id]; return send(res, 200, `<html>${f ? link(f[0]) : ''}</html>`); }
           if (cat === '2') {
             const f = FILES.shufersal.full[id];
             return send(res, 200, `<html>${f ? link(f[0]) : ''}${link(FILES.shufersal.delta(id)[0])}</html>`);
@@ -87,7 +97,7 @@ export async function startFakePortals({ port = 0 } = {}) {
         }
         if (rest[0] === 'files') {
           const n = rest[1];
-          const all = [FILES.shufersal.stores, ...Object.values(FILES.shufersal.full), FILES.shufersal.delta(17), FILES.shufersal.delta(18)];
+          const all = [FILES.shufersal.stores, ...Object.values(FILES.shufersal.full), ...promoFiles('shufersal'), FILES.shufersal.delta(17), FILES.shufersal.delta(18)];
           const f = all.find((x) => x[0] === n);
           return f ? send(res, 200, f[1]) : send(res, 404, 'nf');
         }
@@ -95,13 +105,13 @@ export async function startFakePortals({ port = 0 } = {}) {
 
       if (area === 'carrefour') {
         hit('carrefour');
-        const names = [FILES.carrefour.stores[0], ...Object.values(FILES.carrefour.full).map((f) => f[0]), 'Price7290055700007-001-981-20261107-060000.gz'];
+        const names = [FILES.carrefour.stores[0], ...Object.values(FILES.carrefour.full).map((f) => f[0]), ...promoFiles('carrefour').map((f) => f[0]), 'Price7290055700007-001-981-20261107-060000.gz'];
         if (rest.length === 0 || rest[0] === '') {
           return send(res, 200, `<html><script>const path = '4242'; const files = [${names.map((n) => `{"name":"${n}","size":1}`).join(',')}];</script></html>`);
         }
         if (rest[0] === '4242') {
           const n = rest[1];
-          const f = [FILES.carrefour.stores, ...Object.values(FILES.carrefour.full)].find((x) => x[0] === n);
+          const f = [FILES.carrefour.stores, ...Object.values(FILES.carrefour.full), ...promoFiles('carrefour')].find((x) => x[0] === n);
           return f ? send(res, 200, f[1]) : send(res, 404, 'nf');
         }
       }
@@ -124,13 +134,13 @@ export async function startFakePortals({ port = 0 } = {}) {
         if (sub === '/file/json/dir') {
           if (form.get('csrftoken') !== `FILE-${user}`) return send(res, 403, 'csrf');
           const q = form.get('sSearch') || '';
-          const all = [data.stores, ...Object.values(data.full), ...(data.extra || [])];
+          const all = [data.stores, ...Object.values(data.full), ...(data.extra || []), ...(promoOf(user))];
           const rows = all.filter(([n]) => n.includes(q)).map(([n, b]) => ({ fname: n, size: b.length, time: '2026-11-07 05:00' }));
           return send(res, 200, JSON.stringify({ sEcho: 1, iTotalRecords: rows.length, aaData: rows }), { 'content-type': 'application/json' });
         }
         if (sub.startsWith('/file/d/')) {
           const n = decodeURIComponent(sub.slice(8));
-          const f = [data.stores, ...Object.values(data.full), ...(data.extra || [])].find((x) => x[0] === n);
+          const f = [data.stores, ...Object.values(data.full), ...(data.extra || []), ...promoOf(user)].find((x) => x[0] === n);
           return f ? send(res, 200, f[1]) : send(res, 404, 'nf');
         }
       }

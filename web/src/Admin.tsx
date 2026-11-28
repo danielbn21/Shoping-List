@@ -23,7 +23,7 @@ type Area = 'people' | 'modules' | 'server' | 'audit';
 
 // Administration: four areas instead of six tabs (1.9.2). On a phone the areas are a list and each opens as its own screen with the arrow;
 // from 768 px they are a sidebar. People holds Users and Households, Server holds Settings and Config.
-export default function Admin({ me, route, accountGroups }: { me: Me; route: { area?: string; sub?: string; id?: number }; accountGroups: NavGroup[] }) {
+export default function Admin({ me, route, accountGroups, emailOn }: { me: Me; route: { area?: string; sub?: string; id?: number }; accountGroups: NavGroup[]; emailOn: boolean }) {
   const sideBySide = useMedia('(min-width: 768px)');
   const areas: { id: Area; label: string }[] = [
     { id: 'people', label: t('adminPeople') }, { id: 'modules', label: t('adminModules') }, { id: 'server', label: t('adminServer') }, { id: 'audit', label: t('adminAudit') },
@@ -46,7 +46,7 @@ export default function Admin({ me, route, accountGroups }: { me: Me; route: { a
           {segs[area].map((x) => <button key={x.id} type="button" aria-pressed={sub === x.id} onClick={() => replace({ k: 'admin', area, sub: x.id })}>{x.label}</button>)}
         </div>
       )}
-      {area === 'people' && sub === 'users' && <Users me={me} />}
+      {area === 'people' && sub === 'users' && <Users me={me} emailOn={emailOn} />}
       {area === 'people' && sub === 'households' && <Households me={me} openId={route.id ?? null} onOpen={(id) => (id === null ? goBack({ k: 'admin', area: 'people', sub: 'households' }) : go({ k: 'admin', area: 'people', sub: 'households', id }))} />}
       {area === 'modules' && <ModulesAdmin me={me} />}
       {area === 'server' && sub === 'settings' && <ServerSettings />}
@@ -83,30 +83,45 @@ function RoleSelect({ value, label, onChange }: { value: string; label: string; 
   return <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)} style={{ width: 'auto' }}><option value="owner">{t('roleOwner')}</option><option value="member">{t('roleMember')}</option></select>;
 }
 
-function OneTime({ name, code, onClose }: { name: string; code: string; onClose: () => void }) {
+type Otp = {
+  name: string; code: string; userId: number; hasEmail: boolean; expiresAt?: number; appUrlSet?: boolean; link?: string;
+  email?: { ok: boolean; to?: string; error?: string; detail?: string };
+};
+const dayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+
+// The one-time password after creating a user or resetting a password (1.9.3: also what happened to the invitation email, when it ends,
+// and a way to email it). Shown once: the password itself is never stored.
+function OneTime({ o, emailOn, onClose, onEmail }: { o: Otp; emailOn: boolean; onClose: () => void; onEmail: () => void }) {
   const [copied, setCopied] = useState(false);
+  const why = o.email?.error === 'no_email' ? t('inviteWhyNoEmail') : o.email?.error === 'smtp_not_configured' ? t('inviteWhySmtp') : t('inviteWhyFailed', { detail: o.email?.detail ?? '' });
   return (
     <div className="banner" role="status">
-      <h3>{t('otpTitle', { name })}</h3>
-      <div className="code">{code}</div>
-      <p>{t('otpBody')}</p>
+      <h3>{t('otpTitle', { name: o.name })}</h3>
+      <div className="code">{o.code}</div>
+      <p>{t('otpBody')}{o.expiresAt && !o.email?.ok ? ' ' + t('otpValidUntil', { date: dayOf(o.expiresAt) }) : ''}</p>
+      {o.email?.ok && o.expiresAt && <p className="banner-note" role="status">{t('inviteSent', { to: o.email.to ?? '', date: dayOf(o.expiresAt) })}</p>}
+      {o.email && !o.email.ok && <p className="banner-note" role="alert">{t('inviteNotSent', { reason: why })}</p>}
+      {o.appUrlSet === false && o.link && (o.email || (emailOn && o.hasEmail)) && <p className="banner-note">{t('appUrlMissing', { link: o.link })}</p>}
       <div className="row">
-        <button className="btn small" onClick={async () => { try { await navigator.clipboard.writeText(code); setCopied(true); } catch { /* ignore */ } }}>
+        <button className="btn small" onClick={async () => { try { await navigator.clipboard.writeText(o.code); setCopied(true); } catch { /* ignore */ } }}>
           {copied ? t('copied') : t('copy')}
         </button>
+        {emailOn && o.hasEmail && <button className="btn small" onClick={onEmail} title={t('emailAgainHint')}>{o.email?.ok ? t('emailAgain') : t('emailIt')}</button>}
         <button className="btn small" onClick={onClose}>{t('close')}</button>
       </div>
+      {emailOn && o.hasEmail && <p className="banner-note small">{t('emailAgainHint')}</p>}
     </div>
   );
 }
 
-function Users({ me }: { me: Me }) {
+function Users({ me, emailOn }: { me: Me; emailOn: boolean }) {
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [households, setHouseholds] = useState<{ id: number; name: string }[]>([]);
-  const [otp, setOtp] = useState<{ name: string; code: string } | null>(null);
+  const [otp, setOtp] = useState<Otp | null>(null);
   const [error, setError] = useState('');
   const [showForm, setShowForm] = useState(false);
   const [f, setF] = useState({ name: '', username: '', email: '', role: 'user', householdId: '' });
+  const [invite, setInvite] = useState(true);
 
   const load = useCallback(async () => {
     try {
@@ -124,11 +139,11 @@ function Users({ me }: { me: Me }) {
   const create = (e: FormEvent) => {
     e.preventDefault();
     run(async () => {
-      const r = await api<{ oneTimePassword?: string }>('/admin/users', {
+      const r = await api<{ id: number; oneTimePassword?: string; expiresAt?: number; email?: Otp['email']; appUrlSet?: boolean; link?: string }>('/admin/users', {
         method: 'POST',
-        body: { name: f.name, username: f.username, email: f.email || undefined, role: f.role, householdId: f.householdId ? Number(f.householdId) : undefined },
+        body: { name: f.name, username: f.username, email: f.email || undefined, role: f.role, householdId: f.householdId ? Number(f.householdId) : undefined, sendInvite: emailOn && !!f.email && invite },
       });
-      if (r.oneTimePassword) setOtp({ name: f.name, code: r.oneTimePassword });
+      if (r.oneTimePassword) setOtp({ name: f.name, code: r.oneTimePassword, userId: r.id, hasEmail: !!f.email, expiresAt: r.expiresAt, email: r.email, appUrlSet: r.appUrlSet, link: r.link });
       setF({ name: '', username: '', email: '', role: 'user', householdId: '' });
       setShowForm(false);
     });
@@ -136,7 +151,10 @@ function Users({ me }: { me: Me }) {
 
   return (
     <div className="stack">
-      {otp && <OneTime name={otp.name} code={otp.code} onClose={() => setOtp(null)} />}
+      {otp && <OneTime o={otp} emailOn={emailOn} onClose={() => setOtp(null)} onEmail={() => run(async () => {
+        const r = await api<{ oneTimePassword: string; expiresAt?: number; email?: Otp['email']; appUrlSet?: boolean; link?: string }>(`/admin/users/${otp.userId}/reset-password`, { method: 'POST', body: { sendInvite: true } });
+        setOtp({ ...otp, code: r.oneTimePassword, expiresAt: r.expiresAt, email: r.email, appUrlSet: r.appUrlSet, link: r.link });
+      })} />}
       {error && <p className="error" role="alert">{error}</p>}
 
       {!showForm ? (
@@ -150,6 +168,10 @@ function Users({ me }: { me: Me }) {
             <input type="text" dir="ltr" required autoCapitalize="none" value={f.username} onChange={(e) => setF({ ...f, username: e.target.value })} /></label>
           <label className="field"><span>{t('emailOptional')}</span>
             <input type="email" dir="ltr" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></label>
+          {emailOn && f.email && (
+            <label className="check"><input type="checkbox" checked={invite} onChange={(e) => setInvite(e.target.checked)} />
+              <span>{t('inviteCheckbox')}<br /><span className="muted" style={{ fontWeight: 400 }}>{t('inviteHint')}</span></span></label>
+          )}
           <label className="field"><span>{t('joinHousehold')}</span>
             <select value={f.householdId} onChange={(e) => setF({ ...f, householdId: e.target.value })}>
               <option value="">{t('newHousehold')}</option>
@@ -199,8 +221,8 @@ function Users({ me }: { me: Me }) {
           <div className="actions">
             <button className="btn small" onClick={() => {
               if (confirm(t('confirmReset', { name: u.name }))) run(async () => {
-                const r = await api<{ oneTimePassword: string }>(`/admin/users/${u.id}/reset-password`, { method: 'POST' });
-                setOtp({ name: u.name, code: r.oneTimePassword });
+                const r = await api<{ oneTimePassword: string; expiresAt?: number; appUrlSet?: boolean; link?: string }>(`/admin/users/${u.id}/reset-password`, { method: 'POST' });
+                setOtp({ name: u.name, code: r.oneTimePassword, userId: u.id, hasEmail: !!u.email, expiresAt: r.expiresAt, appUrlSet: r.appUrlSet, link: r.link });
               });
             }}>{t('resetPassword')}</button>
             <button className="btn small" onClick={() => run(async () => { await api(`/admin/users/${u.id}`, { method: 'PATCH', body: { disabled: !u.disabled } }); })}>
@@ -228,11 +250,11 @@ type SettingsData = {
   default_language: string; default_currency: string;
   max_image_mb: number; max_module_mb: number; max_csv_mb: number; max_trip_lines: number;
   rl_login_per_min: number; rl_register_per_min: number; rl_forgot_per_min: number; rl_reset_per_min: number;
-  invite_default_days: number; invite_max_days: number; invite_max_uses: number;
+  invite_default_days: number; invite_max_days: number; invite_max_uses: number; user_setup_days: number;
 };
 type FieldMeta = { type: string; min?: number; max?: number; values?: string[]; group?: string };
 type ServerInfo = { version: string; node: string; port: string; dataDir: string; modulesDir: string; ocrLangs: string };
-type NumKey = 'max_image_mb' | 'max_module_mb' | 'max_csv_mb' | 'max_trip_lines' | 'rl_login_per_min' | 'rl_register_per_min' | 'rl_forgot_per_min' | 'rl_reset_per_min' | 'invite_default_days' | 'invite_max_days' | 'invite_max_uses';
+type NumKey = 'max_image_mb' | 'max_module_mb' | 'max_csv_mb' | 'max_trip_lines' | 'rl_login_per_min' | 'rl_register_per_min' | 'rl_forgot_per_min' | 'rl_reset_per_min' | 'invite_default_days' | 'user_setup_days' | 'invite_max_days' | 'invite_max_uses';
 
 function ServerSettings() {
   const [s, setS] = useState<SettingsData | null>(null);

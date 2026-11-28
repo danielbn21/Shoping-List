@@ -6,7 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { buildApp } from '../../../server/src/app.js';
-import { startFakePortals, replaceFull, gzipXml } from './fakePortals.js';
+import { startFakePortals, replaceFull, gzipXml, setPromo } from './fakePortals.js';
+import { parsePromoXml, bestDeals, promoTime } from '../server/promos.js';
 import { decodeXmlBytes } from '../server/portals/decode.js';
 import { parsePriceXml, stampToMs } from '../server/prices.js';
 import { packOf } from '../server/matching.js';
@@ -411,7 +412,8 @@ test('upgrading a 1.1.0 module database keeps the confirmations and adds what au
   const Database = createRequire(new URL('../../../server/package.json', import.meta.url))('better-sqlite3');
   const file = path.join(dataDir, 'modules', 'price-compare', 'data.db');
   const d = new Database(file);
-  // a 1.1.0 database knows nothing of what migrations 4 and 5 add
+  // a 1.1.0 database knows nothing of what migrations 4, 5 and 6 add
+  d.exec('DROP TABLE branch_promos; ALTER TABLE branch_price_state DROP COLUMN promo_file; ALTER TABLE branch_price_state DROP COLUMN promo_stamp; ALTER TABLE branch_price_state DROP COLUMN promo_checked_at; ALTER TABLE branch_price_state DROP COLUMN promo_count; ALTER TABLE branch_price_state DROP COLUMN promo_error; ALTER TABLE branch_price_state DROP COLUMN promo_error_at;');
   d.exec('DROP TABLE match_guess; DROP TABLE translations; DROP TABLE ai_settings; ALTER TABLE branch_prices DROP COLUMN description; ALTER TABLE branch_prices DROP COLUMN desc_norm; ALTER TABLE branch_price_state DROP COLUMN desc_ok;');
   d.exec(`DROP TABLE product_map; CREATE TABLE product_map (household_id INTEGER NOT NULL, item_id INTEGER NOT NULL, chain TEXT NOT NULL, status TEXT NOT NULL CHECK (status IN ('confirmed','none')),
     code TEXT, item_type INTEGER, name TEXT, amount_kg REAL, confirmed_by INTEGER, confirmed_at INTEGER NOT NULL, PRIMARY KEY (household_id, item_id, chain));
@@ -419,7 +421,7 @@ test('upgrading a 1.1.0 module database keeps the confirmations and adds what au
   d.pragma('user_version = 2'); d.close();
   app = await buildApp({ dataDir, logger: false });
   const m = app.modules.loaded.get('price-compare').db;
-  assert.equal(m.pragma('user_version', { simple: true }), 5);
+  assert.equal(m.pragma('user_version', { simple: true }), 6);
   assert.deepEqual(m.prepare('SELECT item_id, chain, status, code, source_chain FROM product_map ORDER BY item_id').all().map((r) => [r.item_id, r.chain, r.status, r.code, r.source_chain]), [[5, 'shufersal', 'confirmed', '729000', null], [6, 'rami_levy', 'none', null, null]]);
   m.prepare("INSERT INTO product_map(household_id, item_id, chain, status, confirmed_at) VALUES (1, 7, 'carrefour', 'auto', 1)").run(); // the new status is allowed
   await app.close();
@@ -481,4 +483,108 @@ test('adding a catalog product records it as the match, so the Compare tab price
       assert.equal(t.mdb().prepare('SELECT COUNT(*) c FROM product_map WHERE item_id = ?').get(id).c, 0);
     }
   } finally { rs(); rt(); await t.close(); }
+});
+
+/* ---------- in-store deals (PromoFull files) ---------- */
+
+// A PromoFull file made on the spot (the published format): promos = [{ id, desc, codes, min, max, price, rate, basket, club, coupon, start, end }]
+const promoXml = (storeId, promos) => `<Root><ChainId>7290639000004</ChainId><SubChainId>1</SubChainId><StoreId>${storeId}</StoreId><Promotions Count="${promos.length}">${promos.map((p) =>
+  `<Promotion><PromotionId>${p.id}</PromotionId><PromotionDescription>${p.desc ?? ''}</PromotionDescription><PromotionStartDate>${p.start ?? '2026-11-01'}</PromotionStartDate><PromotionStartHour>00:00:00</PromotionStartHour>`
+  + `<PromotionEndDate>${p.end ?? '2099-12-31'}</PromotionEndDate><PromotionEndHour>23:59:00</PromotionEndHour><RewardType>1</RewardType><MinQty>${p.min ?? 1}</MinQty><MaxQty>${p.max ?? 0}</MaxQty>`
+  + `<DiscountedPrice>${p.price ?? 0}</DiscountedPrice><DiscountRate>${p.rate ?? ''}</DiscountRate><MinPurchaseAmnt>${p.basket ?? 0}</MinPurchaseAmnt><Clubs><ClubId>${p.club ?? 0}</ClubId></Clubs>`
+  + `<AdditionalRestrictions><AdditionalIsCoupon>${p.coupon ?? 0}</AdditionalIsCoupon></AdditionalRestrictions><PromotionItems Count="${p.codes.length}">${p.codes.map((c) => `<Item><ItemCode>${c}</ItemCode><ItemType>1</ItemType><IsGiftItem>0</IsGiftItem></Item>`).join('')}</PromotionItems></Promotion>`).join('')}</Promotions></Root>`;
+const PROMO_NAME = (stamp) => `PromoFull7290639000004-001-002-${stamp}.gz`;
+
+test('deals: the file is read (club, coupon, basket, dates), times are Israeli, and only plain "N for a price" deals are priced', () => {
+  const list = parsePromoXml(promoXml(2, [{ id: 1, desc: '2 ב-50', codes: ['A', 'B'], min: 2, price: 50 }, { id: 2, codes: ['A'], club: 7, min: 2, price: 45 }, { id: 3, codes: ['A'], coupon: 1 }, { id: 4, codes: [] }]));
+  assert.deepEqual(list.map((p) => [p.id, p.items.length, p.club, p.coupon, p.minQty, p.dealPrice]), [['1', 2, false, false, 2, 50], ['2', 1, true, false, 2, 45], ['3', 1, false, true, 1, 0]]); // a deal with no items is left out
+  assert.equal(promoTime('2026-11-30', '', true), Date.UTC(2026, 10, 30, 21, 59, 59));   // end of the day in Israel (UTC+2 in winter)
+  assert.equal(promoTime('2026-07-01', '12:00:00', false), Date.UTC(2026, 6, 1, 9, 0, 0)); // UTC+3 in summer
+  assert.equal(promoTime('30/11/2026', '', false), Date.UTC(2026, 10, 29, 22, 0, 0));
+  assert.equal(promoTime('', '', false), null);
+
+  const D = (o) => ({ promo_id: 'x', description: 'd', min_qty: 1, max_qty: 0, deal_price: 0, min_purchase: 0, club: 0, coupon: 0, gift: 0, end_at: null, ...o });
+  const two50 = D({ promo_id: 'a', min_qty: 2, deal_price: 50 });
+  let r = bestDeals(30, 3, [two50]);                                  // one pair at 50, the third at the shelf price
+  assert.deepEqual([r.open.total, r.open.saving, r.open.per], [80, 10, 2]);
+  assert.deepEqual([bestDeals(30, 1, [two50]).open, bestDeals(30, 1, [two50]).info.length], [null, 1]);   // one is not enough: information only
+  assert.deepEqual(bestDeals(30, 4, [D({ ...two50, max_qty: 2 })]).open.total, 110);                       // at most one pair
+  r = bestDeals(30, 2, [two50, D({ promo_id: 'b', min_qty: 2, deal_price: 45, club: 1 })]);
+  assert.deepEqual([r.open.total, r.club.total, r.club.club], [50, 45, true]);                             // members-only is kept apart
+  assert.equal(bestDeals(30, 2, [D({ min_qty: 2, deal_price: 70 })]).open, null);                         // dearer than the shelf: ignored
+  assert.equal(bestDeals(30, 2, [D({ min_qty: 2, deal_price: 5 })]).open, null);                          // looks misread: information only
+  for (const odd of [D({ min_qty: 2, deal_price: 50, coupon: 1 }), D({ min_qty: 2, deal_price: 50, min_purchase: 200 }), D({ min_qty: 2, deal_price: 50, gift: 1 }), D({ discount_rate: 20 })]) assert.equal(bestDeals(30, 2, [odd]).open, null);
+  assert.equal(bestDeals(30, 2, [two50], { weighted: true }).open, null);                                 // sold by weight: never priced
+});
+
+test('deals: a branch\'s deals lower its total, members-only deals are shown apart, ended deals vanish, a newer file replaces them, and the Shop tab check is only a due-check', async () => {
+  const rp = setPromo('stop_market', 2, PROMO_NAME('20261107020000'), gzipXml(promoXml(2, [
+    { id: 1, desc: '2 ב-50', codes: [CHEESE.code], min: 2, price: 50, end: '2099-12-31' },
+    { id: 2, desc: 'חברי מועדון', codes: [CHEESE.code], min: 2, price: 45, club: 7 },
+    { id: 3, desc: 'פג תוקף', codes: [CHEESE.code], min: 1, price: 20, end: '2026-01-01' },
+  ])));
+  const r2 = replaceFull('stop_market', 2, 'PriceFull7290639000004-001-002-20261107-010011.gz', gz(2, [CHEESE]));
+  const t = await boot();
+  try {
+    await t.select(['stop_market', '2']);
+    const cheese = await t.want('גבינה צהובה', 2);
+    await t.call('PUT', `${M}/lists/${t.lid}/items/${cheese}/match`, { chain: 'stop_market', code: CHEESE.code }, t.admin.cookie);
+    let b = (await t.compare()).results[0];
+    assert.deepEqual([b.total, b.dealCount, b.saved, b.clubTotal, b.clubCount], [50, 1, 10, 45, 1]);
+    assert.deepEqual([b.lines[0].shelfTotal, b.lines[0].deal.per, b.lines[0].deal.dealPrice, b.lines[0].clubDeal.total], [60, 2, 50, 45]);
+    const st = svc.prices.stateOf('stop_market', '2');
+    assert.deepEqual([st.promo_file, st.promo_count, st.promo_error], [PROMO_NAME('20261107020000'), 3, null]);
+    assert.equal(mdbCount(t, 'stop_market', '2'), 3);
+
+    // The Shop tab / sign-in check does nothing while prices and deals are fresh, and reads again once the interval has passed.
+    const warm = () => t.call('POST', `${M}/lists/${t.lid}/prices/warm`, {}, t.admin.cookie).then(async (r) => { await t.waitJob(); return r.body; });
+    assert.deepEqual([(await warm()).started, (await warm()).reason], [false, 'fresh']);
+    const age = (h) => t.mdb().prepare('UPDATE branch_price_state SET checked_at = checked_at - ?, promo_checked_at = promo_checked_at - ?').run(h * 3_600_000, h * 3_600_000);
+    age(25);
+    const before = t.fake.state.log.filter((l) => /PromoFull/.test(l)).length;
+    assert.equal((await warm()).started, true);
+    assert.ok(svc.prices.status().results.every((x) => x.ok && x.promos?.ok));
+    assert.equal(t.fake.state.log.filter((l) => /PromoFull/.test(l)).length > before, true);
+
+    // A newer promo file replaces the deals: the old ones are gone, not merged.
+    rp(); setPromo('stop_market', 2, PROMO_NAME('20261108020000'), gzipXml(promoXml(2, [{ id: 9, desc: '1 ב-25', codes: [CHEESE.code], min: 1, price: 25 }])));
+    age(25);
+    assert.equal((await warm()).started, true);
+    b = (await t.compare()).results[0];
+    assert.deepEqual([b.total, b.lines[0].deal.dealPrice, b.clubTotal, b.dealCount], [50, 25, null, 1]);
+    assert.equal(mdbCount(t, 'stop_market', '2'), 1);
+
+    // No promotions file at all means no deals; the price read is unaffected.
+    rp(); age(25);
+    await warm();
+    b = (await t.compare()).results[0];
+    assert.deepEqual([b.total, b.dealCount, b.lines[0].deal], [60, 0, undefined]);
+
+    // A deals problem is its own state: prices stay OK, and the read is retried at most hourly.
+    t.fake.state.down.add('shared'); age(25);
+    t.mdb().prepare('UPDATE branch_price_state SET promo_error = NULL').run();
+    await warm();
+    assert.equal(svc.prices.stateOf('stop_market', '2').promo_error === null, false);
+    t.fake.state.down.delete('shared');
+    assert.equal((await warm()).started, false);                       // failed a moment ago: not retried yet
+  } finally { rp(); r2(); await t.close(); }
+});
+const mdbCount = (t, chain, store) => t.mdb().prepare('SELECT COUNT(*) c FROM branch_promos WHERE chain = ? AND store_id = ?').get(chain, store).c;
+
+test('upgrading a 1.5.x module database adds the deals table and keeps every price and state row', async () => {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sl-'));
+  let app = await buildApp({ dataDir, logger: false });
+  await app.close();
+  const Database = createRequire(new URL('../../../server/package.json', import.meta.url))('better-sqlite3');
+  const d = new Database(path.join(dataDir, 'modules', 'price-compare', 'data.db'));
+  d.exec("INSERT INTO branch_price_state(chain, store_id, file, file_stamp, items, checked_at, updated_at, desc_ok) VALUES ('rami_levy', '1', 'f.gz', '20261107001000', 3, 5, 5, 1);");
+  d.exec('DROP TABLE branch_promos; ALTER TABLE branch_price_state DROP COLUMN promo_file; ALTER TABLE branch_price_state DROP COLUMN promo_stamp; ALTER TABLE branch_price_state DROP COLUMN promo_checked_at; ALTER TABLE branch_price_state DROP COLUMN promo_count; ALTER TABLE branch_price_state DROP COLUMN promo_error; ALTER TABLE branch_price_state DROP COLUMN promo_error_at;');
+  d.pragma('user_version = 5'); d.close();
+  app = await buildApp({ dataDir, logger: false });
+  const m = app.modules.loaded.get('price-compare').db;
+  assert.equal(m.pragma('user_version', { simple: true }), 6);
+  const st = m.prepare("SELECT file, items, promo_checked_at, promo_count FROM branch_price_state WHERE chain = 'rami_levy'").get();
+  assert.deepEqual([st.file, st.items, st.promo_checked_at, st.promo_count], ['f.gz', 3, null, 0]);   // no deals read yet: the branch is due for them at once
+  assert.equal(m.prepare('SELECT COUNT(*) c FROM branch_promos').get().c, 0);
+  await app.close();
 });

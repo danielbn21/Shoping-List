@@ -45,6 +45,13 @@ export function createPortals({ http, baseUrls = {} }) {
         if (!f) throw new PortalError('no_pricefull', `no PriceFull file published for store ${storeId} (closed today / Shabbat?)`);
         return { name: f.name, bytes: (await get(f.url, { timeout: 300_000 })).buffer };
       },
+      // Promotions: catID 4 = PromoFull (the site's category list is Prices 1, PricesFull 2, Promos 3, PromosFull 4, Stores 5).
+      // A branch with no promotions file is normal (null), not an error.
+      async promoFullList(storeId) { return newestFirst((await links(4, storeId)).filter((f) => f.name.includes('PromoFull'))); },
+      async promoFull(storeId, known) {
+        const f = (known ?? await this.promoFullList(storeId))[0];
+        return f ? { name: f.name, bytes: (await get(f.url, { timeout: 300_000 })).buffer } : null;
+      },
     };
   };
 
@@ -89,6 +96,12 @@ export function createPortals({ http, baseUrls = {} }) {
         if (!f) throw new PortalError('no_pricefull', `no PriceFull file published for store ${storeId} (closed today / Shabbat?)`);
         return { name: f.name, bytes: await dl(f.name) };
       },
+      // Promotions: PromoFull<chain>-<sub>-<store>-<date>-<time>; the search text 'Promo' also lists the Promo (delta) files, which are skipped.
+      async promoFullList(storeId) { const r = await list('PromoFull'); return forBranch(r.files.filter((f) => f.name.startsWith('PromoFull')), storeId); },
+      async promoFull(storeId, known) {
+        const f = (known ?? await this.promoFullList(storeId))[0];
+        return f ? { name: f.name, bytes: await dl(f.name) } : null;
+      },
     };
   };
 
@@ -118,6 +131,11 @@ export function createPortals({ http, baseUrls = {} }) {
         const f = (known ?? await this.priceFullList(storeId))[0];
         if (!f) throw new PortalError('no_pricefull', `no PriceFull file published for store ${storeId} (closed today / Shabbat?)`);
         return { name: f.name, bytes: await dl(f.name) };
+      },
+      async promoFullList(storeId) { return forBranch((await index()).files.filter((x) => x.name.startsWith('PromoFull')), storeId); },
+      async promoFull(storeId, known) {
+        const f = (known ?? await this.promoFullList(storeId))[0];
+        return f ? { name: f.name, bytes: await dl(f.name) } : null;
       },
     };
   };

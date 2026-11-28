@@ -113,7 +113,7 @@ export default function App() {
       case 'newHousehold': return <CreateHousehold onDone={() => { load(); replace({ k: 'home' }); }} accountGroups={accountGroups} />;
       case 'household': return <HouseholdScreen me={me} hid={route.hid} part={route.part} accountGroups={accountGroups} onChanged={load} />;
       case 'settings': return <Settings me={me} cfg={cfg} onChange={load} accountGroups={accountGroups} section={route.section} />;
-      case 'admin': return me.role === 'admin' ? <Admin me={me} route={route} accountGroups={accountGroups} /> : null;
+      case 'admin': return me.role === 'admin' ? <Admin me={me} route={route} accountGroups={accountGroups} emailOn={cfg.emailResetAvailable} /> : null;
       default: return <Home me={me} onMeChange={load} accountGroups={accountGroups} />;
     }
   })();
