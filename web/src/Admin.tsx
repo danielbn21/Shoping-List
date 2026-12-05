@@ -245,7 +245,7 @@ function Users({ me, emailOn }: { me: Me; emailOn: boolean }) {
 
 type SettingsData = {
   registration_mode: 'open' | 'invite-only' | 'admin-only';
-  session_days: number; min_password_length: number; app_url: string; allow_user_households: boolean; estimates_default: boolean;
+  session_days: number; min_password_length: number; app_url: string; allow_user_households: boolean; estimates_default: boolean; pull_to_refresh: boolean;
   smtp: { host: string; port: number; secure: boolean; user: string; pass: string; from: string };
   default_language: string; default_currency: string;
   max_image_mb: number; max_module_mb: number; max_csv_mb: number; max_trip_lines: number;
@@ -300,6 +300,7 @@ function ServerSettings() {
         </div>
         <label className="check"><input type="checkbox" checked={s.allow_user_households} onChange={(e) => setS({ ...s, allow_user_households: e.target.checked })} /><span>{t('allowUserHouseholds')}</span></label>
         <label className="check"><input type="checkbox" checked={s.estimates_default} onChange={(e) => setS({ ...s, estimates_default: e.target.checked })} /><span>{t('adminEstimatesDefault')}</span></label>
+        <label className="check"><input type="checkbox" checked={s.pull_to_refresh} onChange={(e) => setS({ ...s, pull_to_refresh: e.target.checked })} /><span>{t('adminPullToRefresh')}</span></label>
         <label className="field"><span>{t('sessionDays')}</span>
           <input type="number" min={1} max={3650} value={s.session_days} onChange={(e) => setS({ ...s, session_days: Number(e.target.value) })} /></label>
         <label className="field"><span>{t('minPassword')}</span>

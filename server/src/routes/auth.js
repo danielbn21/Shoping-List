@@ -22,6 +22,7 @@ export default async function authRoutes(app) {
     registrationMode: getSetting(db, 'registration_mode'),
     emailResetAvailable: isSmtpConfigured(db),
     minPasswordLength: minLen(),
+    pullToRefresh: !!getSetting(db, 'pull_to_refresh'),
     version: VERSION,
   }));
 
