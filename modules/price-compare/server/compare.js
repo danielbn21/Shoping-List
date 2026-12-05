@@ -2,6 +2,7 @@ import { publicChain } from './chains.js';
 import { isBarcode, packsDiffer, norm } from './matching.js';
 import { translateQuery, looksEnglish, phraseKey } from './translate.js';
 import { productOf, stampToMs } from './prices.js';
+import { bestDeals } from './promos.js';
 
 const bad = (reply, error, code = 400) => reply.code(code).send({ error });
 const round2 = (n) => Math.round(n * 100) / 100;
@@ -10,7 +11,7 @@ const CITY_KEY = /^[\p{L}\d\s'’".\-]{1,60}$/u;
 // Price comparison for one list. Everyone who can see the list can look (a Shopper at the checkout included); choosing cities, chains and
 // branches and matching products to items is an Editor/Owner job. Prices come from the branches' daily files (see prices.js) and are matched
 // to the household's items by a confirmation that is remembered per household, item and chain; receipt prices stay as a labelled fallback.
-export default function compareRoutes(ctx, { chains, dir, prices, auto, suggester, guesser, ai, oldAfterDays }) {
+export default function compareRoutes(ctx, { chains, dir, prices, promos, auto, suggester, guesser, ai, oldAfterDays }) {
   const { db, core } = ctx;
   const now = () => Date.now();
   const DAY = 86_400_000;
@@ -76,17 +77,25 @@ export default function compareRoutes(ctx, { chains, dir, prices, auto, suggeste
     const receiptStores = storeIdsOfChain(householdId, sel.chain);
     const oldMs = oldAfterDays() * DAY;
     const lines = [], needsMatch = [], notSold = [];
-    let total = 0, receiptCount = 0, oldCount = 0;
+    let total = 0, receiptCount = 0, oldCount = 0, dealCount = 0, saved = 0, clubSaving = 0, clubCount = 0;
     for (const it of items) {
       const r = resolve({ it, chain: sel.chain, branchId: sel.branchId, maps });
       let line = null, missing = r.missing;
       if (r.row) {
         const product = productOf(r.row);
         const amountKg = product.weighted ? (r.m?.amount_kg ?? 1) : null;
-        const lineTotal = round2(product.price * it.quantity * (amountKg ?? 1));
+        const shelfTotal = round2(product.price * it.quantity * (amountKg ?? 1));
+        // In-store deals that hold today: a plain "N for a price" lowers the line; a members-only one is shown apart; the rest is information.
+        const d = bestDeals(product.price, it.quantity, promos?.dealsFor(sel.chain, sel.branchId, r.row.code) ?? [], { weighted: product.weighted });
+        const lineTotal = d.open ? d.open.total : shelfTotal;
+        const club = d.club && d.club.total < lineTotal ? d.club : null;
+        const note = !d.open && !club && d.info[0] ? { description: d.info[0].description, endAt: d.info[0].end_at, club: !!d.info[0].club } : null;
         const seen = stampToMs(r.row.seen_file);
         const old = !!seen && now() - seen > oldMs;
-        line = { itemId: it.itemId, name: it.name, quantity: it.quantity, via: r.via, autoFrom: r.via === 'auto' ? r.m.source_chain : undefined, autoVia: r.via === 'auto' ? (r.m.auto_via ?? 'equivalent') : undefined, product, amountKg, lineTotal, old };
+        line = { itemId: it.itemId, name: it.name, quantity: it.quantity, via: r.via, autoFrom: r.via === 'auto' ? r.m.source_chain : undefined, autoVia: r.via === 'auto' ? (r.m.auto_via ?? 'equivalent') : undefined, product, amountKg, lineTotal, old,
+          ...(d.open ? { shelfTotal, deal: d.open } : {}), ...(club ? { clubDeal: club } : {}), ...(note ? { dealNote: note } : {}) };
+        if (d.open) { dealCount++; saved += shelfTotal - lineTotal; }
+        if (club) { clubCount++; clubSaving += lineTotal - club.total; }
       }
       if (!line && missing !== 'marked' && receiptStores.length) {
         const p = core.lastPaid({ itemId: it.itemId, storeIds: receiptStores, userId });
@@ -98,7 +107,8 @@ export default function compareRoutes(ctx, { chains, dir, prices, auto, suggeste
     }
     return {
       chain: sel.chain, nameEn: chain.nameEn, nameHe: chain.nameHe, branchId: sel.branchId, branchName: sel.branchName, cityName: sel.cityName, address: sel.address, banner: sel.banner,
-      total: lines.length ? round2(total) : null, priced: lines.length, receiptCount, oldCount, of: items.length, lines, needsMatch, notSold,
+      total: lines.length ? round2(total) : null, priced: lines.length, receiptCount, oldCount,
+      dealCount, saved: round2(saved), clubTotal: clubSaving > 0.004 ? round2(total - clubSaving) : null, clubCount, of: items.length, lines, needsMatch, notSold,
       asOf: st?.file_stamp ? stampToMs(st.file_stamp) : null, checkedAt: st?.checked_at ?? null, error: st?.error ?? null, hasData: !!st?.file_stamp,
     };
   }
@@ -154,6 +164,15 @@ export default function compareRoutes(ctx, { chains, dir, prices, auto, suggeste
         lastJob: st && !st.running ? { finishedAt: st.finishedAt, updated: ok, unchanged: same, failed } : null,
       },
     };
+  });
+
+  // A quick, quiet check when someone opens the Shop tab or signs in: it starts the same read as the Compare tab does, and only for branches whose
+  // prices or deals are due (the refresh interval, 24 hours by default). A branch read recently costs nothing, so calling this often is harmless.
+  ctx.routes.post('/lists/:id/prices/warm', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const acc = core.listAccess(req.user, req.params.id);
+    if (!acc) return bad(reply, 'not_found', 404);
+    const r = prices.start(branchesOf(selectionOf(acc.list.id)));
+    return { started: r.started, reason: r.reason ?? null };
   });
 
   ctx.routes.get('/lists/:id/prices/status', async (req, reply) => {

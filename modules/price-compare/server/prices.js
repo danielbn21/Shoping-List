@@ -3,6 +3,7 @@ import { headerOf, iterItems } from './portals/xml.js';
 import { normalizeUnit, tidyUnit } from './portals/units.js';
 import { stampOf } from './portals/clients.js';
 import { norm, packOf } from './matching.js';
+import { parsePromoXml } from './promos.js';
 
 const HOUR = 3_600_000, DAY = 86_400_000;
 const DEPOSIT = /פיקדון|בקבוק חוזר/;
@@ -34,7 +35,7 @@ export function parsePriceXml(xml) {
   return { header, items };
 }
 
-export function createPrices({ db, portals, chains, now = Date.now, delayMs = 400, refreshHours = () => 24, log }) {
+export function createPrices({ db, portals, chains, promos = null, now = Date.now, delayMs = 400, refreshHours = () => 24, log }) {
   const getState = db.prepare('SELECT * FROM branch_price_state WHERE chain = ? AND store_id = ?');
   const put = db.prepare(`INSERT INTO branch_prices(chain, store_id, code, item_type, name, name_norm, manufacturer, price, unit_price, unit, unit_per, pack_amount, pack_unit, weighted, price_updated, seen_file, description, desc_norm)
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
@@ -59,7 +60,7 @@ export function createPrices({ db, portals, chains, now = Date.now, delayMs = 40
     } catch { /* database closed during a restart */ }
   };
 
-  async function refreshOne(access, chain, storeId) {
+  async function refreshPrices(access, chain, storeId) {
     try {
       const list = await access.priceFullList(storeId);
       const newest = list[0];
@@ -80,15 +81,55 @@ export function createPrices({ db, portals, chains, now = Date.now, delayMs = 40
     }
   }
 
+  // In-store deals (the branch's PromoFull file), read right after the prices and on the same schedule. A branch with no promotions file has
+  // no deals (its old ones are dropped); a failed read keeps what is there (deals end on their own date) and is retried like a failed price read.
+  const setPromoState = (chainId, storeId, f) => db.prepare(`INSERT INTO branch_price_state(chain, store_id, promo_file, promo_stamp, promo_count, promo_checked_at, promo_error, promo_error_at) VALUES (?,?,?,?,?,?,NULL,NULL)
+    ON CONFLICT(chain, store_id) DO UPDATE SET promo_file = excluded.promo_file, promo_stamp = excluded.promo_stamp, promo_count = excluded.promo_count, promo_checked_at = excluded.promo_checked_at, promo_error = NULL, promo_error_at = NULL`)
+    .run(chainId, storeId, f.file ?? null, f.stamp ?? null, f.count ?? 0, now());
+  async function refreshPromos(access, chain, storeId) {
+    if (!promos || typeof access.promoFullList !== 'function') return null;
+    try {
+      const list = await access.promoFullList(storeId);
+      const newest = list[0];
+      if (!newest) { promos.replace(chain.id, storeId, []); setPromoState(chain.id, storeId, {}); return { ok: true, promos: 0 }; }
+      const stamp = stampOf(newest.name);
+      const st = getState.get(chain.id, storeId);
+      if (st?.promo_stamp && stamp && st.promo_stamp >= stamp) { db.prepare('UPDATE branch_price_state SET promo_checked_at = ?, promo_error = NULL, promo_error_at = NULL WHERE chain = ? AND store_id = ?').run(now(), chain.id, storeId); return { ok: true, skipped: 'same_file' }; }
+      const f = await access.promoFull(storeId, list);
+      if (!f) { promos.replace(chain.id, storeId, []); setPromoState(chain.id, storeId, {}); return { ok: true, promos: 0 }; }
+      const parsed = parsePromoXml(decodeXmlBytes(f.bytes));
+      const rows = promos.replace(chain.id, storeId, parsed);
+      setPromoState(chain.id, storeId, { file: f.name, stamp: stamp || stampOf(f.name), count: parsed.length });
+      return { ok: true, promos: parsed.length, rows, file: f.name };
+    } catch (e) {
+      try {
+        db.prepare(`INSERT INTO branch_price_state(chain, store_id, promo_error, promo_error_at) VALUES (?,?,?,?)
+          ON CONFLICT(chain, store_id) DO UPDATE SET promo_error = excluded.promo_error, promo_error_at = excluded.promo_error_at`).run(chain.id, storeId, String(e?.code || e?.message || e).slice(0, 300), now());
+      } catch { /* database closed during a restart */ }
+      return { ok: false, error: String(e?.code || e?.message || e) };
+    }
+  }
+
+  // One branch: prices first, then deals. A deals problem never turns a good price read into a failure (it has its own state and retry).
+  async function refreshOne(access, chain, storeId) {
+    const r = await refreshPrices(access, chain, storeId);
+    const p = await refreshPromos(access, chain, storeId);
+    return p ? { ...r, promos: p } : r;
+  }
+
   /* ---------- the refresh job ---------- */
   let job = null;
   const status = () => job && { running: job.running, startedAt: job.startedAt, finishedAt: job.finishedAt ?? null, done: job.done, total: job.total, current: job.current, results: job.results };
 
   const interval = () => Math.max(1, Number(refreshHours()) || 24) * HOUR;
+  // Due when the prices or the deals have not been read for the refresh interval (24 hours by default); a failed read is retried at most hourly.
   const due = (chainId, storeId) => {
     const st = getState.get(chainId, storeId);
-    if (st?.error_at && now() - st.error_at < HOUR && (!st.checked_at || st.error_at > st.checked_at)) return false; // a failed branch is retried at most hourly
-    return !st?.checked_at || now() - st.checked_at > interval();
+    const priceFailed = st?.error_at && now() - st.error_at < HOUR && (!st.checked_at || st.error_at > st.checked_at);
+    const promoFailed = st?.promo_error_at && now() - st.promo_error_at < HOUR && (!st.promo_checked_at || st.promo_error_at > st.promo_checked_at);
+    const priceDue = !priceFailed && (!st?.checked_at || now() - st.checked_at > interval());
+    const promoDue = !!promos && !promoFailed && (!st?.promo_checked_at || now() - st.promo_checked_at > interval());
+    return priceDue || promoDue;
   };
   // A forced refresh still waits a few minutes between attempts for the same branch: the portals are public and shared.
   const recentlyChecked = (chainId, storeId) => { const st = getState.get(chainId, storeId); return !!st?.checked_at && now() - st.checked_at < 10 * 60_000; };
@@ -126,6 +167,7 @@ export function createPrices({ db, portals, chains, now = Date.now, delayMs = 40
   // Prices of branches no list compares any more are dropped (they are public data and come back when a branch is selected again).
   function prune() {
     try {
+      promos?.prune();
       db.prepare('DELETE FROM branch_prices WHERE NOT EXISTS (SELECT 1 FROM list_compare_stores s WHERE s.chain = branch_prices.chain AND s.branch_id = branch_prices.store_id)').run();
       db.prepare('DELETE FROM branch_price_state WHERE NOT EXISTS (SELECT 1 FROM list_compare_stores s WHERE s.chain = branch_price_state.chain AND s.branch_id = branch_price_state.store_id)').run();
     } catch { /* closed */ }

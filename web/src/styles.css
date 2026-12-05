@@ -132,6 +132,10 @@ input:focus-visible, select:focus-visible { border-color: var(--focus); outline-
 }
 :root[data-theme="dark"] .code { border-color: var(--signal); }
 .banner { background: var(--signal); color: var(--signal-ink); border-radius: var(--radius); padding: 16px; display: grid; gap: 10px; }
+.banner .btn { background: #000; color: #fff; border-color: #000; }   /* 1.9.3: white on black in both themes (the text used to take the banner's dark ink on a dark card) */
+.banner .btn:hover { background: #1c1c1c; }
+.banner-note { background: rgba(255, 255, 255, 0.45); border-radius: 8px; padding: 6px 10px; font-weight: 600; }
+.banner-note.small { background: none; padding: 0; font-weight: 400; font-size: 0.85rem; }
 .banner .code { background: rgba(255, 255, 255, 0.55); border-color: var(--ink); color: var(--ink); }
 .tabs { display: flex; gap: 6px; flex-wrap: wrap; align-items: flex-start; }
 .tabs .menu-panel { inset-inline-start: 0; inset-inline-end: auto; }

@@ -53,6 +53,8 @@ export default async function authRoutes(app) {
     const ok = await verifyPassword(password, u ? u.password_hash : DUMMY_HASH);
     if (!u || !ok) return bad(reply, 'invalid_credentials', 401);
     if (u.disabled) return bad(reply, 'account_disabled', 403);
+    // 1.9.3: a one-time password that has run out (only said after it was right, so it reveals nothing to a guesser)
+    if (u.must_change_password && u.temp_password_expires_at && Date.now() > u.temp_password_expires_at) return bad(reply, 'password_expired', 401);
     createSession(app, req, reply, u.id);
     audit(db, u.id, 'auth.login');
     return { user: app.userPayload(u) };
@@ -130,11 +132,16 @@ export default async function authRoutes(app) {
     if (!r) return bad(reply, 'invalid_token');
     const hash = await hashPassword(password);
     db.transaction(() => {
-      db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?').run(hash, r.user_id);
+      db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0, temp_password_expires_at = NULL WHERE id = ?').run(hash, r.user_id);
       db.prepare('UPDATE password_resets SET used = 1 WHERE user_id = ?').run(r.user_id);
       revokeSessions(db, r.user_id);
-      audit(db, r.user_id, 'auth.password_reset');
+      audit(db, r.user_id, r.kind === 'invite' ? 'auth.invite_accepted' : 'auth.password_reset');
     })();
+    // An invitation link also signs the person in: they have just proved they hold it, and it saves them a step (1.9.3).
+    if (r.kind === 'invite') {
+      const u = db.prepare('SELECT * FROM users WHERE id = ? AND disabled = 0').get(r.user_id);
+      if (u) { createSession(app, req, reply, u.id); return { ok: true, user: app.userPayload(u) }; }
+    }
     return { ok: true };
   });
 
@@ -145,7 +152,7 @@ export default async function authRoutes(app) {
     if (!pwOk(newPassword)) return bad(reply, 'password_short');
     if (newPassword === currentPassword) return bad(reply, 'password_same');
     const hash = await hashPassword(newPassword);
-    db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0 WHERE id = ?').run(hash, req.user.id);
+    db.prepare('UPDATE users SET password_hash = ?, must_change_password = 0, temp_password_expires_at = NULL WHERE id = ?').run(hash, req.user.id);
     revokeSessions(db, req.user.id, req.sessionId); // sign out other devices
     audit(db, req.user.id, 'auth.password_changed');
     return { user: app.userPayload(db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id)) };

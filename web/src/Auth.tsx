@@ -24,6 +24,7 @@ export function AuthScreens({ cfg, onDone }: { cfg: Cfg; onDone: () => void }) {
   const path = window.location.pathname;
   const initial: Mode = cfg.needsSetup ? 'setup' : path === '/reset' && params.get('token') ? 'reset' : path === '/join' && params.get('code') ? 'register' : 'login';
   const [mode, setMode] = useState<Mode>(initial);
+  const invite = params.get('invite') === '1';
   const [f, setF] = useState({ login: '', username: '', name: '', email: '', password: '', code: params.get('code') ?? '', household: '' });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -50,10 +51,11 @@ export function AuthScreens({ cfg, onDone }: { cfg: Cfg; onDone: () => void }) {
         await api('/auth/forgot', { method: 'POST', body: { login: f.login } });
         setInfo(cfg.emailResetAvailable ? t('resetSent') : t('resetNoEmail'));
       } else if (mode === 'reset') {
-        await api('/auth/reset', { method: 'POST', body: { token: params.get('token'), password: f.password } });
+        const r = await api<{ user?: unknown }>('/auth/reset', { method: 'POST', body: { token: params.get('token'), password: f.password } });
         window.history.replaceState(null, '', '/');
         setF((s) => ({ ...s, password: '' }));
-        go('login');
+        if (r.user) finish();   // an invitation link signs the person in (1.9.3)
+        else go('login');
       }
     } catch (err) {
       setError(errText(err, { minLen: cfg.minPasswordLength }));
@@ -62,8 +64,8 @@ export function AuthScreens({ cfg, onDone }: { cfg: Cfg; onDone: () => void }) {
     }
   }
 
-  const title = { login: t('signIn'), register: t('createAccount'), forgot: t('forgotPassword'), reset: t('resetTitle'), setup: t('setupTitle') }[mode];
-  const submitLabel = { login: t('signIn'), register: t('createAccount'), forgot: t('sendResetLink'), reset: t('setPassword'), setup: t('createAdmin') }[mode];
+  const title = { login: t('signIn'), register: t('createAccount'), forgot: t('forgotPassword'), reset: invite ? t('inviteTitle') : t('resetTitle'), setup: t('setupTitle') }[mode];
+  const submitLabel = { login: t('signIn'), register: t('createAccount'), forgot: t('sendResetLink'), reset: invite ? t('inviteSubmit') : t('setPassword'), setup: t('createAdmin') }[mode];
   const canRegister = cfg.registrationMode !== 'admin-only';
 
   let fields: ReactNode = null;
@@ -72,7 +74,10 @@ export function AuthScreens({ cfg, onDone }: { cfg: Cfg; onDone: () => void }) {
     <Field label={t('password')} type="password" value={f.password} onChange={set('password')} autoComplete="current-password" dir="ltr" />
   </>);
   if (mode === 'forgot') fields = <Field label={t('loginField')} value={f.login} onChange={set('login')} autoComplete="username" dir="ltr" />;
-  if (mode === 'reset') fields = <Field label={t('newPassword')} type="password" value={f.password} onChange={set('password')} autoComplete="new-password" dir="ltr" />;
+  if (mode === 'reset') fields = (<>
+    {invite && <p className="muted">{t('inviteIntro')}</p>}
+    <Field label={t('newPassword')} type="password" value={f.password} onChange={set('password')} autoComplete="new-password" dir="ltr" />
+  </>);
   if (mode === 'setup' || mode === 'register') fields = (<>
     {mode === 'register' && cfg.registrationMode === 'invite-only' || mode === 'register' && f.code
       ? <Field label={t('inviteCode')} value={f.code} onChange={set('code')} dir="ltr" required={cfg.registrationMode === 'invite-only'} /> : null}

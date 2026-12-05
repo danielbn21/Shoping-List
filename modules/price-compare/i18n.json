@@ -162,6 +162,14 @@
   "aiProvider": "Provider",
   "aiKey": "API key",
   "aiKeySaved": "A key is saved. Leave empty to keep it.",
-  "aiRemoveKey": "Remove key"
+  "aiRemoveKey": "Remove key",
+  "compareDealBundle": "{n} for {p}",
+  "compareDealPrice": "Deal price {p}",
+  "compareDealUntil": "until {date}",
+  "compareDealClub": "Club members",
+  "compareDealsIncluded": "{n} in-store deals included · saves {v}",
+  "compareWithClub": "{v} with club deals",
+  "compareDealInfo": "Also on offer here: {text} (not in the total)",
+  "compareShelfPrice": "Shelf price"
  }
 }
