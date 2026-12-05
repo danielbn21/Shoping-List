@@ -18,6 +18,7 @@ export const FIELDS = {
   match_strictness: { type: 'enum', values: ['loose', 'normal', 'strict'] },
   allow_user_households: { type: 'bool' },
   estimates_default: { type: 'bool' },
+  pull_to_refresh: { type: 'bool' },
   default_language: { type: 'language' },
   default_currency: { type: 'currency' },
   max_image_mb: { type: 'int', min: 1, max: 50, group: 'limits' },

@@ -55,6 +55,7 @@ export const SETTING_DEFAULTS = {
   match_strictness: 'normal', // used by duplicate detection (Stage 2)
   allow_user_households: true, // may ordinary users create their own households?
   estimates_default: true,     // show price estimates in the Shop tab unless the user chose otherwise
+  pull_to_refresh: false,      // allow the browser's pull-down-to-refresh / rubber-band on touch screens (off = feels like a native app)
   // since 1.9.0: what used to be fixed in the code (ranges are in config.js)
   default_language: 'en',      // language of a new account (en or an installed language module)
   default_currency: 'auto',    // 'auto' = guessed from the person's timezone, else a code such as ILS

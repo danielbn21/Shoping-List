@@ -45,6 +45,15 @@ export default function App() {
 
   useEffect(() => { load(); }, [load]);
 
+  // Pull-to-refresh / rubber-band: off unless the admin allows it. The last known value is remembered on this device
+  // (see index.html) so the very first paint after a launch already behaves right.
+  const ptr = state.kind === 'ready' ? !!state.cfg.pullToRefresh : null;
+  useEffect(() => {
+    if (ptr === null) return;
+    document.documentElement.dataset.ptr = ptr ? 'on' : 'off';
+    try { localStorage.setItem('ptr', ptr ? 'on' : 'off'); } catch { /* private mode */ }
+  }, [ptr]);
+
   const me = state.kind === 'ready' ? state.me : null;
   useEffect(() => { document.documentElement.dataset.theme = me?.theme ?? 'system'; }, [me?.theme]);
   useEffect(() => { initPrefs(me?.prefs); }, [me?.prefs]);

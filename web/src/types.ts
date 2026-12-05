@@ -23,6 +23,7 @@ export type Cfg = {
   registrationMode: 'open' | 'invite-only' | 'admin-only';
   emailResetAvailable: boolean;
   minPasswordLength: number;
+  pullToRefresh?: boolean;
   version?: string;
 };
 

@@ -177,3 +177,17 @@ test('the estimates setting: the admin sets the default, each user can choose fo
   assert.equal((await t.call('PUT', '/api/admin/settings', { estimates_default: false }, dana.cookie)).status, 403);
   await t.app.close();
 });
+
+test('the pull-to-refresh setting: off by default, the admin can switch it on, everyone (even signed out) sees it in the public config', async () => {
+  const t = await boot();
+  const dana = await t.mkUser('dana');
+  const pub = async () => (await t.call('GET', '/api/public-config')).body.pullToRefresh;
+  assert.equal(await pub(), false);                                                          // native-app feel by default
+  assert.equal((await t.call('PUT', '/api/admin/settings', { pull_to_refresh: true }, t.admin.cookie)).status, 200);
+  assert.equal(await pub(), true);
+  assert.equal((await t.call('PUT', '/api/admin/settings', { pull_to_refresh: 'yes' }, t.admin.cookie)).status, 400);   // must be a boolean
+  assert.equal((await t.call('PUT', '/api/admin/settings', { pull_to_refresh: false }, dana.cookie)).status, 403);      // admins only
+  await t.call('PUT', '/api/admin/settings', { pull_to_refresh: false }, t.admin.cookie);
+  assert.equal(await pub(), false);
+  await t.app.close();
+});

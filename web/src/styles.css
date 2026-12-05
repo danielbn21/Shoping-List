@@ -44,6 +44,8 @@
 
 * { box-sizing: border-box; }
 html, body, #root { min-height: 100%; }
+/* No pull-to-refresh or rubber-band bounce, so the installed app feels native. The admin can allow it (Settings -> data-ptr="on"). */
+html:not([data-ptr="on"]), html:not([data-ptr="on"]) body { overscroll-behavior-y: none; }
 body {
   margin: 0;
   background: var(--paper);

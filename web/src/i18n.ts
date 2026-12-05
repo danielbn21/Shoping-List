@@ -520,6 +520,7 @@ const en = {
   typeNameToConfirm: 'Type the household name',
   householdNameLabel: 'Household name',
   allowUserHouseholds: 'Let users create their own households',
+  adminPullToRefresh: 'Allow pull-to-refresh on mobile (off feels more like a native app; devices pick up a change on next open)',
   defaultNote: 'Default note',
   priceOptional: 'Price (optional)',
   itemEditorHint: 'The default note is filled in whenever this item is added.',
